@@ -1,0 +1,274 @@
+/* BlazorCharts.css — Interactive, zero-JS */
+
+:root {
+    --bc-bg:          #ffffff;
+    --bc-text:        #1e293b;
+    --bc-muted:       #94a3b8;
+    --bc-grid:        #e2e8f0;
+    --bc-axis:        #cbd5e1;
+    --bc-hover-band:  rgba(100,116,139,0.07);
+    --bc-crosshair:   #94a3b8;
+    --bc-tooltip-bg:  #1e293b;
+    --bc-font:        system-ui,-apple-system,"Segoe UI",sans-serif;
+    --bc-radius:      10px;
+    --bc-tt-header:   #f1f5f9;
+    --bc-tt-label:    #94a3b8;
+    --bc-tt-value:    #f8fafc;
+}
+
+/* ── Wrapper ──────────────────────────────────────────────────────────────── */
+.bc-chart-wrapper {
+    display: inline-flex;
+    flex-direction: column;
+    gap: 6px;
+    font-family: var(--bc-font);
+    background: var(--bc-bg);
+    border-radius: var(--bc-radius);
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.bc-chart-title {
+    font-size: 0.92rem;
+    font-weight: 600;
+    color: var(--bc-text);
+    text-align: center;
+    padding: 6px 0 0;
+    letter-spacing: -.01em;
+}
+
+.bc-chart-svg {
+    display: block;
+    cursor: crosshair;
+    overflow: visible;
+}
+
+/* ── Grid & Axes ──────────────────────────────────────────────────────────── */
+.bc-grid line {
+    stroke: var(--bc-grid);
+    stroke-width: 1;
+    stroke-dasharray: 4 3;
+}
+
+.bc-axis line {
+    stroke: var(--bc-axis);
+    stroke-width: 1.5;
+}
+
+/* ── Hover band (bar charts) ──────────────────────────────────────────────── */
+.bc-hover-band {
+    fill: var(--bc-hover-band);
+    pointer-events: none;
+}
+
+/* ── Crosshair (line/area/scatter) ───────────────────────────────────────── */
+.bc-crosshair {
+    stroke: var(--bc-crosshair);
+    stroke-width: 1;
+    stroke-dasharray: 4 3;
+    pointer-events: none;
+}
+
+/* ── Labels ───────────────────────────────────────────────────────────────── */
+.bc-axis-label text,
+.bc-axis-label {
+    font-size: 11px;
+    fill: var(--bc-muted);
+    color: var(--bc-muted);
+    transition: fill 0.15s;
+}
+
+.bc-axis-label-active {
+    font-size: 11px;
+    fill: var(--bc-text) !important;
+    color: var(--bc-text) !important;
+    font-weight: 600;
+}
+
+.bc-axis-title {
+    font-size: 11px;
+    fill: var(--bc-muted);
+    font-weight: 500;
+}
+
+.bc-data-label {
+    font-size: 10px;
+    fill: #fff;
+    font-weight: 600;
+    pointer-events: none;
+}
+
+/* ── Bars ─────────────────────────────────────────────────────────────────── */
+.bc-bar {
+    transition: fill 0.12s ease;
+    cursor: pointer;
+}
+
+/* ── Dots / circles ───────────────────────────────────────────────────────── */
+.bc-dot {
+    transition: r 0.12s ease;
+    cursor: pointer;
+}
+
+/* ── Pie / Donut ──────────────────────────────────────────────────────────── */
+.bc-slice {
+    transition: fill 0.15s ease, stroke-width 0.15s ease;
+    cursor: pointer;
+}
+
+.bc-pie-label {
+    font-size: 11px;
+    fill: #fff;
+    font-weight: 700;
+    pointer-events: none;
+}
+
+.bc-donut-total-label {
+    font-size: 12px;
+    fill: var(--bc-muted);
+    transition: all 0.2s;
+}
+
+.bc-donut-total {
+    font-size: 22px;
+    font-weight: 700;
+    fill: var(--bc-text);
+    transition: all 0.2s;
+}
+
+/* ── Radar ────────────────────────────────────────────────────────────────── */
+.bc-radar-ring {
+    fill: none;
+    stroke: var(--bc-grid);
+    stroke-width: 1;
+}
+
+.bc-radar-spoke {
+    stroke: var(--bc-grid);
+    stroke-width: 1;
+}
+
+.bc-radar-val {
+    font-size: 9px;
+    fill: var(--bc-muted);
+}
+
+/* ── Tooltip ──────────────────────────────────────────────────────────────── */
+.bc-tooltip-group {
+    pointer-events: none;
+}
+
+.bc-tt-header {
+    font-size: 11px;
+    font-weight: 700;
+    fill: var(--bc-tt-header);
+    font-family: var(--bc-font);
+}
+
+.bc-tt-label {
+    font-size: 11px;
+    fill: var(--bc-tt-label);
+    font-family: var(--bc-font);
+    dominant-baseline: auto;
+}
+
+.bc-tt-value {
+    font-size: 11px;
+    font-weight: 600;
+    fill: var(--bc-tt-value);
+    text-anchor: end;
+    font-family: var(--bc-font);
+    dominant-baseline: auto;
+}
+
+/* ── Legend ───────────────────────────────────────────────────────────────── */
+.bc-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 14px;
+    padding: 2px 8px 8px;
+    justify-content: center;
+}
+
+.bc-legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    color: var(--bc-text);
+    cursor: pointer;
+    padding: 3px 8px 3px 4px;
+    border-radius: 20px;
+    transition: background 0.15s, opacity 0.15s;
+}
+
+.bc-legend-item:hover {
+    background: var(--bc-grid);
+}
+
+.bc-legend-item--hidden {
+    opacity: 0.45;
+    text-decoration: line-through;
+}
+
+.bc-legend-swatch {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border-radius: 3px;
+    flex-shrink: 0;
+    transition: background 0.2s;
+}
+
+/* ── Entry animations ─────────────────────────────────────────────────────── */
+.bc-animate .bc-bar {
+    animation: bc-grow 0.45s cubic-bezier(.17,.67,.43,1.05) both;
+}
+
+.bc-animate polyline,
+.bc-animate path:not(.bc-slice) {
+    stroke-dasharray: 2000;
+    stroke-dashoffset: 2000;
+    animation: bc-dash 0.75s ease forwards;
+}
+
+.bc-animate .bc-slice {
+    animation: bc-fade 0.4s ease both;
+}
+
+@keyframes bc-grow {
+    from { transform: scaleY(0); transform-origin: bottom; opacity: 0; }
+    to   { transform: scaleY(1); transform-origin: bottom; opacity: 1; }
+}
+
+@keyframes bc-dash {
+    to { stroke-dashoffset: 0; }
+}
+
+@keyframes bc-fade {
+    from { opacity: 0; transform: scale(0.92); transform-origin: center; }
+    to   { opacity: 1; transform: scale(1);    transform-origin: center; }
+}
+
+/* ── Dark mode ────────────────────────────────────────────────────────────── */
+@media (prefers-color-scheme: dark) {
+    :root {
+        --bc-bg:         #0f172a;
+        --bc-text:       #f1f5f9;
+        --bc-muted:      #64748b;
+        --bc-grid:       #1e293b;
+        --bc-axis:       #334155;
+        --bc-hover-band: rgba(148,163,184,0.08);
+        --bc-crosshair:  #475569;
+        --bc-tooltip-bg: #0f172a;
+        --bc-tt-header:  #f1f5f9;
+        --bc-tt-label:   #64748b;
+        --bc-tt-value:   #f8fafc;
+    }
+}
+
+/* ── Responsive ───────────────────────────────────────────────────────────── */
+@media (max-width: 480px) {
+    .bc-chart-wrapper { width: 100% !important; }
+    .bc-chart-svg     { width: 100% !important; height: auto !important; }
+}

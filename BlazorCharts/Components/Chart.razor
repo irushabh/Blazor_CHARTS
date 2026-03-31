@@ -1,0 +1,889 @@
+@using BlazorCharts.Models
+@using BlazorCharts.Services
+@using Microsoft.AspNetCore.Components.Web
+@namespace BlazorCharts.Components
+
+<div class="bc-chart-wrapper" style="width:@(Data.Options.Width)px; position:relative"
+     @onmouseleave="OnMouseLeave">
+
+    @if (!string.IsNullOrEmpty(Data.Options.Title))
+    {
+        <div class="bc-chart-title">@Data.Options.Title</div>
+    }
+
+    <svg class="bc-chart-svg @(Data.Options.Animate && !_hasInteracted ? "bc-animate" : "")"
+         width="@Data.Options.Width"
+         height="@Data.Options.Height"
+         viewBox="0 0 @Data.Options.Width @Data.Options.Height"
+         xmlns="http://www.w3.org/2000/svg"
+         role="img"
+         aria-label="@Data.Options.Title"
+         @onmousemove="OnMouseMove">
+
+        <defs>
+            @for (int gi = 0; gi < Data.Series.Count; gi++)
+            {
+                var col    = ChartMath.GetColor(gi, Data.Series[gi].Color);
+                var gradId = $"grad-{_id}-{gi}";
+                <linearGradient id="@gradId" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%"   stop-color="@col" stop-opacity="0.55" />
+                    <stop offset="100%" stop-color="@col" stop-opacity="0.05" />
+                </linearGradient>
+            }
+            <clipPath id="clip-@_id">
+                <rect x="@F(PlotLeft)" y="@F(PlotTop)" width="@F(PlotWidth)" height="@F(PlotHeight)" />
+            </clipPath>
+            <filter id="shadow-@_id" x="-20%" y="-20%" width="140%" height="140%">
+                <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#00000022" />
+            </filter>
+        </defs>
+
+        @if (ChartType is Models.ChartType.Pie || ChartType is Models.ChartType.Donut)
+        {
+            @RenderPieDonut()
+        }
+        else if (ChartType is Models.ChartType.Radar)
+        {
+            @RenderRadar()
+        }
+        else
+        {
+            @RenderCartesian()
+        }
+
+        @* ── Floating SVG tooltip panel ── *@
+        @if (_tooltip != null)
+        {
+            var tt = _tooltip;
+            double tw = 170;
+            double th = tt.Rows.Count * 20 + 30;
+            double tx = tt.X + 16;
+            double ty = tt.Y - th / 2;
+            if (tx + tw > Data.Options.Width  - 8) tx = tt.X - tw - 16;
+            if (ty < 6)                             ty = 6;
+            if (ty + th > Data.Options.Height - 6)  ty = Data.Options.Height - th - 6;
+
+            <g class="bc-tooltip-group" pointer-events="none">
+                <rect x="@F(tx)" y="@F(ty)" width="@F(tw)" height="@F(th)"
+                      rx="7" ry="7"
+                      fill="var(--bc-tooltip-bg,#1e293b)"
+                      filter="url(#shadow-@_id)"
+                      opacity="0.96" />
+                @TooltipContent(tt, tx, ty, tw)
+            </g>
+        }
+    </svg>
+
+    @if (Data.Options.ShowLegend && Data.Series.Count > 0)
+    {
+        @RenderLegend()
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public ChartData Data { get; set; } = new();
+    [Parameter] public Models.ChartType ChartType { get; set; } = Models.ChartType.Line;
+
+    private readonly string _id = Guid.NewGuid().ToString("N")[..8];
+    private TooltipData? _tooltip;
+    private int   _hoveredIndex  = -1;
+    private int   _hoveredSeries = -1;
+    private bool  _hasInteracted;
+    private readonly HashSet<int> _hiddenSeries = new();
+
+    // ── Plot margins ──────────────────────────────────────────────────────────
+    private double PlotLeft   => 58;
+    private double PlotTop    => 22;
+    private double PlotRight  => Data.Options.Width  - 22;
+    private double PlotBottom => Data.Options.Height - (Data.Options.XAxisLabel != null ? 48 : 36);
+    private double PlotWidth  => PlotRight - PlotLeft;
+    private double PlotHeight => PlotBottom - PlotTop;
+    private static string F(double v) => v.ToString("F1");
+
+    // ── Y scale ───────────────────────────────────────────────────────────────
+    private (double min, double max, double step) YScale()
+    {
+        var all = Data.Series.Where((_, i) => !_hiddenSeries.Contains(i))
+                             .SelectMany(s => s.Data).ToList();
+        if (!all.Any()) return (0, 10, 2);
+        double dataMin = Data.Options.YAxisMin ?? all.Min();
+        double dataMax = Data.Options.YAxisMax ?? all.Max();
+        if (ChartType is Models.ChartType.StackedBar or Models.ChartType.StackedArea)
+        {
+            int cats = Data.Labels.Count;
+            double maxSum = 0;
+            for (int ci = 0; ci < cats; ci++)
+            {
+                double sum = Data.Series
+                    .Where((_, i) => !_hiddenSeries.Contains(i))
+                    .Sum(s => ci < s.Data.Count ? s.Data[ci] : 0);
+                maxSum = Math.Max(maxSum, sum);
+            }
+            dataMax = Data.Options.YAxisMax ?? maxSum;
+        }
+        return ChartMath.NiceScale(Math.Min(0, dataMin), dataMax);
+    }
+
+    private double Yx(double v) { var (mn, mx, _) = YScale(); return ChartMath.MapY(v, mn, mx, PlotTop, PlotBottom); }
+    private double Xx(int i)    { int n = Math.Max(1, Data.Labels.Count - 1); return ChartMath.MapX(i, 0, n, PlotLeft, PlotRight); }
+    private double BandX(int i) => PlotLeft + (i + 0.5) * PlotWidth / Math.Max(1, Data.Labels.Count);
+
+    // ── Mouse events ──────────────────────────────────────────────────────────
+    private void OnMouseLeave() { _tooltip = null; _hoveredIndex = -1; _hoveredSeries = -1; }
+
+    private void OnMouseMove(MouseEventArgs e)
+    {
+        _hasInteracted = true;
+        double mx = e.OffsetX, my = e.OffsetY;
+        if      (ChartType is Models.ChartType.Pie   or Models.ChartType.Donut) HandlePieHover(mx, my);
+        else if (ChartType is Models.ChartType.Radar)                           HandleRadarHover(mx, my);
+        else                                                                     HandleCartesianHover(mx, my);
+    }
+
+    private void HandleCartesianHover(double mx, double my)
+    {
+        if (mx < PlotLeft || mx > PlotRight || my < PlotTop || my > PlotBottom)
+        { _tooltip = null; _hoveredIndex = -1; return; }
+
+        int cats   = Data.Labels.Count;
+        bool isBand = ChartType is Models.ChartType.Bar or Models.ChartType.StackedBar
+                                 or Models.ChartType.HorizontalBar;
+        int idx;
+        if (isBand)
+        {
+            double bw = PlotWidth / Math.Max(1, cats);
+            idx = (int)Math.Floor((mx - PlotLeft) / bw);
+        }
+        else
+        {
+            double closest = double.MaxValue; idx = 0;
+            for (int i = 0; i < cats; i++)
+            {
+                double d = Math.Abs(Xx(i) - mx);
+                if (d < closest) { closest = d; idx = i; }
+            }
+        }
+        idx = Math.Clamp(idx, 0, cats - 1);
+        _hoveredIndex = idx;
+
+        var rows = new List<TooltipRow>();
+        for (int si = 0; si < Data.Series.Count; si++)
+        {
+            if (_hiddenSeries.Contains(si)) continue;
+            var s = Data.Series[si];
+            if (idx >= s.Data.Count) continue;
+            rows.Add(new(s.Label, FormatVal(s.Data[idx]), ChartMath.GetColor(si, s.Color)));
+        }
+        string header = idx < Data.Labels.Count ? Data.Labels[idx] : $"#{idx}";
+        _tooltip = rows.Any() ? new TooltipData(header, rows, mx, my) : null;
+    }
+
+    private void HandlePieHover(double mx, double my)
+    {
+        // mx/my are OffsetX/OffsetY relative to the SVG element itself.
+        double cx   = Data.Options.Width  / 2.0;
+        double cy   = Data.Options.Height / 2.0;
+        double r    = Math.Min(Data.Options.Width, Data.Options.Height) / 2.0 * 0.76;
+        double innerR = ChartType == Models.ChartType.Donut
+            ? r * Data.Options.InnerRadiusPct / 100.0 : 0;
+
+        double dx   = mx - cx;
+        double dy   = my - cy;
+        double dist = Math.Sqrt(dx * dx + dy * dy);
+
+        var series = Data.Series.FirstOrDefault();
+
+        // Outside outer radius OR inside donut hole → nothing
+        if (series == null || dist > r || dist < innerR)
+        { _tooltip = null; _hoveredIndex = -1; return; }
+
+        double total = series.Data.Sum();
+        if (total == 0) { _tooltip = null; _hoveredIndex = -1; return; }
+
+        // Convert mouse position to angle in [0, 360).
+        // Pie starts drawing at -90° (top), sweeping clockwise.
+        // Atan2(dy, dx) returns angle from positive-x axis, counterclockwise in math coords.
+        // SVG y-axis is flipped (positive = down), so clockwise in screen = +angle in Atan2.
+        // Normalise to 0° = top, increasing clockwise:
+        double angleDeg = Math.Atan2(dy, dx) * 180.0 / Math.PI; // -180..180, 0 = right
+        angleDeg += 90;          // rotate so 0 = top
+        if (angleDeg < 0) angleDeg += 360;
+        if (angleDeg >= 360) angleDeg -= 360;
+
+        // Walk slices — same loop as RenderPieDonut (startAngle = -90, but we've already
+        // normalised mouseDeg so that 0 corresponds to the -90 start point).
+        double acc = 0;
+        for (int i = 0; i < series.Data.Count; i++)
+        {
+            double sweep = series.Data[i] / total * 360;
+            if (angleDeg >= acc && angleDeg < acc + sweep)
+            {
+                _hoveredIndex = i;
+                string lbl = i < Data.Labels.Count ? Data.Labels[i] : $"Slice {i + 1}";
+                string col = ChartMath.GetColor(i);
+                _tooltip = new TooltipData(lbl,
+                    new List<TooltipRow>
+                    {
+                        new("Value", FormatVal(series.Data[i]), col),
+                        new("Share", $"{series.Data[i] / total:P1}", col)
+                    }, mx, my);
+                return;
+            }
+            acc += sweep;
+        }
+
+        // Floating point edge: if we fell through assign last slice
+        _hoveredIndex = series.Data.Count - 1;
+        _tooltip = null;
+    }
+
+    private void HandleRadarHover(double mx, double my)
+    {
+        double cx = Data.Options.Width  / 2.0;
+        double cy = Data.Options.Height / 2.0;
+        double r  = Math.Min(Data.Options.Width, Data.Options.Height) / 2.0 * 0.68;
+        int    n  = Data.Labels.Count;
+        var all   = Data.Series.SelectMany(s => s.Data).ToList();
+        var (mn, mxVal, _) = ChartMath.NiceScale(0, all.Any() ? all.Max() : 10);
+
+        double bestDist = 22; _hoveredIndex = -1; _hoveredSeries = -1;
+        for (int si = 0; si < Data.Series.Count; si++)
+        {
+            if (_hiddenSeries.Contains(si)) continue;
+            var pts = ChartMath.RadarPoints(cx, cy, r, Data.Series[si].Data, mn, mxVal, n);
+            for (int i = 0; i < pts.Count; i++)
+            {
+                double d = Math.Sqrt((pts[i].x - mx) * (pts[i].x - mx) + (pts[i].y - my) * (pts[i].y - my));
+                if (d < bestDist) { bestDist = d; _hoveredIndex = i; _hoveredSeries = si; }
+            }
+        }
+        if (_hoveredIndex >= 0 && _hoveredSeries >= 0)
+        {
+            var s   = Data.Series[_hoveredSeries];
+            string lbl = _hoveredIndex < Data.Labels.Count ? Data.Labels[_hoveredIndex] : "";
+            double val = _hoveredIndex < s.Data.Count ? s.Data[_hoveredIndex] : 0;
+            _tooltip = new TooltipData(lbl,
+                new List<TooltipRow> { new(s.Label, FormatVal(val), ChartMath.GetColor(_hoveredSeries, s.Color)) },
+                mx, my);
+        }
+        else { _tooltip = null; }
+    }
+
+    private void ToggleSeries(int idx)
+    {
+        _hasInteracted = true;
+        if (_hiddenSeries.Contains(idx)) _hiddenSeries.Remove(idx);
+        else                             _hiddenSeries.Add(idx);
+        _tooltip = null;
+    }
+
+    // ── Cartesian ─────────────────────────────────────────────────────────────
+    private RenderFragment RenderCartesian() => __b =>
+    {
+        var (yMin, yMax, yStep) = YScale();
+        int cats = Data.Labels.Count;
+
+        // Grid
+        if (Data.Options.ShowGrid)
+        {
+            __b.OpenElement(0, "g"); __b.AddAttribute(1, "class", "bc-grid");
+            for (double v = yMin; v <= yMax + yStep * 0.01; v += yStep)
+            {
+                double y = Yx(v);
+                __b.OpenElement(2, "line");
+                __b.AddAttribute(3, "x1", F(PlotLeft));  __b.AddAttribute(4, "y1", F(y));
+                __b.AddAttribute(5, "x2", F(PlotRight)); __b.AddAttribute(6, "y2", F(y));
+                __b.CloseElement();
+            }
+            __b.CloseElement();
+        }
+
+        // Hover band / crosshair
+        if (_hoveredIndex >= 0)
+        {
+            bool isBand = ChartType is Models.ChartType.Bar or Models.ChartType.StackedBar;
+            double hx   = isBand ? BandX(_hoveredIndex) : Xx(_hoveredIndex);
+
+            if (isBand)
+            {
+                double bw = PlotWidth / Math.Max(1, cats);
+                __b.OpenElement(4, "rect");
+                __b.AddAttribute(1, "x", F(hx - bw / 2)); __b.AddAttribute(2, "y", F(PlotTop));
+                __b.AddAttribute(3, "width", F(bw));       __b.AddAttribute(4, "height", F(PlotHeight));
+                __b.AddAttribute(5, "class", "bc-hover-band");
+                __b.CloseElement();
+            }
+            else
+            {
+                __b.OpenElement(5, "line");
+                __b.AddAttribute(1, "x1", F(hx)); __b.AddAttribute(2, "y1", F(PlotTop));
+                __b.AddAttribute(3, "x2", F(hx)); __b.AddAttribute(4, "y2", F(PlotBottom));
+                __b.AddAttribute(5, "class", "bc-crosshair");
+                __b.CloseElement();
+            }
+        }
+
+        // Y labels
+        __b.OpenElement(10, "g"); __b.AddAttribute(11, "class", "bc-axis-label");
+        for (double v = yMin; v <= yMax + yStep * 0.01; v += yStep)
+        {
+            double y = Yx(v);
+            __b.OpenElement(12, "text");
+            __b.AddAttribute(13, "x", F(PlotLeft - 6)); __b.AddAttribute(14, "y", F(y));
+            __b.AddAttribute(15, "text-anchor", "end"); __b.AddAttribute(16, "dominant-baseline", "middle");
+            __b.AddContent(17, FormatVal(v));
+            __b.CloseElement();
+        }
+        __b.CloseElement();
+
+        // X labels
+        bool isBandX = ChartType is Models.ChartType.Bar or Models.ChartType.StackedBar
+                                  or Models.ChartType.HorizontalBar;
+        __b.OpenElement(20, "g"); __b.AddAttribute(21, "class", "bc-axis-label");
+        for (int i = 0; i < cats; i++)
+        {
+            double x = isBandX ? BandX(i) : Xx(i);
+            bool   active = i == _hoveredIndex;
+            __b.OpenElement(22, "text");
+            __b.AddAttribute(23, "x", F(x)); __b.AddAttribute(24, "y", F(PlotBottom + 16));
+            __b.AddAttribute(25, "text-anchor", "middle");
+            __b.AddAttribute(26, "class", active ? "bc-axis-label-active" : null);
+            __b.AddContent(27, cats > 10 ? TruncLabel(Data.Labels[i]) : Data.Labels[i]);
+            __b.CloseElement();
+        }
+        __b.CloseElement();
+
+        // Axes
+        double axisY = Yx(Math.Max(0, yMin));
+        __b.OpenElement(30, "g"); __b.AddAttribute(31, "class", "bc-axis");
+        __b.OpenElement(32, "line");
+        __b.AddAttribute(33, "x1", F(PlotLeft));  __b.AddAttribute(34, "y1", F(PlotTop));
+        __b.AddAttribute(35, "x2", F(PlotLeft));  __b.AddAttribute(36, "y2", F(PlotBottom));
+        __b.CloseElement();
+        __b.OpenElement(37, "line");
+        __b.AddAttribute(38, "x1", F(PlotLeft));  __b.AddAttribute(39, "y1", F(axisY));
+        __b.AddAttribute(40, "x2", F(PlotRight)); __b.AddAttribute(41, "y2", F(axisY));
+        __b.CloseElement();
+        __b.CloseElement();
+
+        // Axis titles
+        if (!string.IsNullOrEmpty(Data.Options.YAxisLabel))
+        {
+            double midY = (PlotTop + PlotBottom) / 2;
+            __b.OpenElement(45, "text");
+            __b.AddAttribute(46, "class", "bc-axis-title");
+            __b.AddAttribute(47, "transform", $"rotate(-90) translate({-midY:F1},12)");
+            __b.AddAttribute(48, "text-anchor", "middle");
+            __b.AddContent(49, Data.Options.YAxisLabel);
+            __b.CloseElement();
+        }
+        if (!string.IsNullOrEmpty(Data.Options.XAxisLabel))
+        {
+            __b.OpenElement(50, "text");
+            __b.AddAttribute(51, "class", "bc-axis-title");
+            __b.AddAttribute(52, "x", F((PlotLeft + PlotRight) / 2));
+            __b.AddAttribute(53, "y", F(Data.Options.Height - 5));
+            __b.AddAttribute(54, "text-anchor", "middle");
+            __b.AddContent(55, Data.Options.XAxisLabel);
+            __b.CloseElement();
+        }
+
+        // Series (clipped)
+        __b.OpenElement(60, "g"); __b.AddAttribute(61, "clip-path", $"url(#clip-{_id})");
+        for (int si = 0; si < Data.Series.Count; si++)
+        {
+            if (_hiddenSeries.Contains(si)) continue;
+            var s          = Data.Series[si];
+            var color      = ChartMath.GetColor(si, s.Color);
+            var seriesType = ChartType == Models.ChartType.Mixed ? s.Type : ChartType;
+            int seq        = si * 1000;
+
+            switch (seriesType)
+            {
+                case Models.ChartType.Line:         RenderLine(__b, s, si, color, seq, yMin); break;
+                case Models.ChartType.Area:         RenderArea(__b, s, si, color, seq, yMin); break;
+                case Models.ChartType.StackedArea:  RenderStackedArea(__b, si, color, seq);   break;
+                case Models.ChartType.Bar:          RenderBars(__b, s, si, color, seq, yMin); break;
+                case Models.ChartType.StackedBar:   RenderStackedBars(__b, si, color, seq);   break;
+                case Models.ChartType.HorizontalBar:RenderHorizontalBars(__b, s, si, color, seq); break;
+                case Models.ChartType.Scatter:      RenderScatter(__b, s, si, color, seq);    break;
+                case Models.ChartType.Bubble:       RenderBubble(__b, s, si, color, seq);     break;
+            }
+        }
+        __b.CloseElement();
+    };
+
+    // ── Line ──────────────────────────────────────────────────────────────────
+    private void RenderLine(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder b,
+        ChartSeries s, int si, string color, int seq, double yMin)
+    {
+        var pts = s.Data.Select((v, i) => (Xx(i), Yx(v))).ToList();
+        if (pts.Count == 0) return;
+        bool dimmed = _hiddenSeries.Count > 0;
+
+        b.OpenElement(seq, "polyline");
+        b.AddAttribute(1, "points", ChartMath.BuildPolyline(pts));
+        b.AddAttribute(2, "fill", "none");
+        b.AddAttribute(3, "stroke", color);
+        b.AddAttribute(4, "stroke-width", "2.5");
+        b.AddAttribute(5, "stroke-linejoin", "round");
+        b.AddAttribute(6, "stroke-linecap", "round");
+        b.CloseElement();
+
+        for (int i = 0; i < pts.Count; i++)
+        {
+            var (x, y) = pts[i];
+            bool active = i == _hoveredIndex;
+            b.OpenElement(seq + 100 + i, "circle");
+            b.AddAttribute(1, "cx", F(x)); b.AddAttribute(2, "cy", F(y));
+            b.AddAttribute(3, "r", active ? "7" : "4");
+            b.AddAttribute(4, "fill", active ? color : "var(--bc-bg,#fff)");
+            b.AddAttribute(5, "stroke", color);
+            b.AddAttribute(6, "stroke-width", active ? "2.5" : "2");
+            b.AddAttribute(7, "class", "bc-dot");
+            b.CloseElement();
+        }
+    }
+
+    // ── Area ──────────────────────────────────────────────────────────────────
+    private void RenderArea(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder b,
+        ChartSeries s, int si, string color, int seq, double yMin)
+    {
+        var pts = s.Data.Select((v, i) => (Xx(i), Yx(v))).ToList();
+        if (pts.Count == 0) return;
+        double baseline = Yx(Math.Max(0, yMin));
+
+        b.OpenElement(seq, "path");
+        b.AddAttribute(1, "d", ChartMath.BuildAreaPath(pts, baseline));
+        b.AddAttribute(2, "fill", $"url(#grad-{_id}-{si})");
+        b.AddAttribute(3, "stroke", "none");
+        b.CloseElement();
+
+        RenderLine(b, s, si, color, seq + 500, yMin);
+    }
+
+    // ── Stacked Area ──────────────────────────────────────────────────────────
+    private void RenderStackedArea(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder b,
+        int si, string color, int seq)
+    {
+        int cats = Data.Labels.Count;
+        double[] tops    = new double[cats];
+        double[] bottoms = new double[cats];
+        for (int i = 0; i <= si; i++)
+            for (int ci = 0; ci < cats; ci++)
+                tops[ci] += ci < Data.Series[i].Data.Count ? Data.Series[i].Data[ci] : 0;
+        for (int i = 0; i < si; i++)
+            for (int ci = 0; ci < cats; ci++)
+                bottoms[ci] += ci < Data.Series[i].Data.Count ? Data.Series[i].Data[ci] : 0;
+
+        var topPts    = tops.Select((v, i)    => (Xx(i), Yx(v))).ToList();
+        var bottomPts = bottoms.Select((v, i) => (Xx(i), Yx(v))).ToList();
+
+        var sb = new System.Text.StringBuilder();
+        sb.Append($"M {F(topPts[0].Item1)} {F(topPts[0].Item2)} ");
+        for (int i = 1; i < topPts.Count; i++)
+            sb.Append($"L {F(topPts[i].Item1)} {F(topPts[i].Item2)} ");
+        for (int i = bottomPts.Count - 1; i >= 0; i--)
+            sb.Append($"L {F(bottomPts[i].Item1)} {F(bottomPts[i].Item2)} ");
+        sb.Append("Z");
+
+        b.OpenElement(seq, "path");
+        b.AddAttribute(1, "d", sb.ToString());
+        b.AddAttribute(2, "fill", ChartMath.Transparent(color, 0.72));
+        b.AddAttribute(3, "stroke", color);
+        b.AddAttribute(4, "stroke-width", "1.5");
+        b.CloseElement();
+    }
+
+    // ── Grouped Bar ───────────────────────────────────────────────────────────
+    private void RenderBars(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder b,
+        ChartSeries s, int si, string color, int seq, double yMin)
+    {
+        int cats      = Data.Labels.Count;
+        int visSeries = Data.Series.Where((_, i) => !_hiddenSeries.Contains(i)).Count();
+        double bandW  = PlotWidth / Math.Max(1, cats) * 0.82;
+        double barW   = bandW / Math.Max(1, visSeries);
+        double baseline = Yx(Math.Max(0, yMin));
+        int visIdx    = Data.Series.Take(si).Where((_, i) => !_hiddenSeries.Contains(i)).Count();
+
+        for (int ci = 0; ci < cats; ci++)
+        {
+            double v   = ci < s.Data.Count ? s.Data[ci] : 0;
+            double bx  = BandX(ci) - bandW / 2 + visIdx * barW;
+            double by  = Yx(Math.Max(0, v));
+            double bh  = Math.Abs(baseline - by);
+            bool active = ci == _hoveredIndex;
+
+            b.OpenElement(seq + ci, "rect");
+            b.AddAttribute(1, "x", F(bx));
+            b.AddAttribute(2, "y", F(Math.Min(by, baseline)));
+            b.AddAttribute(3, "width", F(Math.Max(0, barW - 2)));
+            b.AddAttribute(4, "height", F(bh));
+            b.AddAttribute(5, "fill", active ? ChartMath.Lighten(color) : color);
+            b.AddAttribute(6, "rx", "2");
+            b.AddAttribute(7, "class", "bc-bar");
+            b.CloseElement();
+
+            if (Data.Options.ShowDataLabels && bh > 14)
+            {
+                b.OpenElement(seq + ci + 500, "text");
+                b.AddAttribute(1, "x", F(bx + (barW - 2) / 2));
+                b.AddAttribute(2, "y", F(Math.Min(by, baseline) + bh / 2 + 4));
+                b.AddAttribute(3, "text-anchor", "middle");
+                b.AddAttribute(4, "class", "bc-data-label");
+                b.AddContent(5, FormatVal(v));
+                b.CloseElement();
+            }
+        }
+    }
+
+    // ── Stacked Bar ───────────────────────────────────────────────────────────
+    private void RenderStackedBars(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder b,
+        int si, string color, int seq)
+    {
+        int cats  = Data.Labels.Count;
+        double bw = PlotWidth / Math.Max(1, cats) * 0.7;
+
+        for (int ci = 0; ci < cats; ci++)
+        {
+            double bottom = 0;
+            for (int prev = 0; prev < si; prev++)
+                if (!_hiddenSeries.Contains(prev) && ci < Data.Series[prev].Data.Count)
+                    bottom += Data.Series[prev].Data[ci];
+
+            double v   = ci < Data.Series[si].Data.Count ? Data.Series[si].Data[ci] : 0;
+            double bx  = BandX(ci) - bw / 2;
+            double by  = Yx(bottom + v);
+            double bh  = Yx(bottom) - by;
+            bool active = ci == _hoveredIndex;
+
+            b.OpenElement(seq + ci, "rect");
+            b.AddAttribute(1, "x", F(bx));
+            b.AddAttribute(2, "y", F(by));
+            b.AddAttribute(3, "width", F(bw));
+            b.AddAttribute(4, "height", F(Math.Max(0, bh)));
+            b.AddAttribute(5, "fill", active ? ChartMath.Lighten(color) : color);
+            b.AddAttribute(6, "rx", "2");
+            b.AddAttribute(7, "class", "bc-bar");
+            b.CloseElement();
+        }
+    }
+
+    // ── Horizontal Bar ────────────────────────────────────────────────────────
+    private void RenderHorizontalBars(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder b,
+        ChartSeries s, int si, string color, int seq)
+    {
+        int cats = Data.Labels.Count;
+        var allVals = Data.Series.SelectMany(x => x.Data).ToList();
+        var (xMin, xMax, _) = ChartMath.NiceScale(0, allVals.Any() ? allVals.Max() : 10);
+        double bandH = PlotHeight / Math.Max(1, cats) * 0.8;
+        double barH  = bandH / Math.Max(1, Data.Series.Count);
+        double zeroX = ChartMath.MapX(0, xMin, xMax, PlotLeft, PlotRight);
+
+        for (int ci = 0; ci < cats; ci++)
+        {
+            double v   = ci < s.Data.Count ? s.Data[ci] : 0;
+            double by  = PlotTop + (ci + 0.5) * PlotHeight / cats - bandH / 2.0 + si * barH;
+            double bx  = ChartMath.MapX(v, xMin, xMax, PlotLeft, PlotRight);
+            double bw  = Math.Abs(bx - zeroX);
+            bool active = ci == _hoveredIndex;
+
+            b.OpenElement(seq + ci, "rect");
+            b.AddAttribute(1, "x", F(Math.Min(bx, zeroX)));
+            b.AddAttribute(2, "y", F(by));
+            b.AddAttribute(3, "width", F(bw));
+            b.AddAttribute(4, "height", F(Math.Max(0, barH - 2)));
+            b.AddAttribute(5, "fill", active ? ChartMath.Lighten(color) : color);
+            b.AddAttribute(6, "rx", "2");
+            b.AddAttribute(7, "class", "bc-bar");
+            b.CloseElement();
+        }
+    }
+
+    // ── Scatter ───────────────────────────────────────────────────────────────
+    private void RenderScatter(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder b,
+        ChartSeries s, int si, string color, int seq)
+    {
+        int n = Math.Max(1, Data.Labels.Count - 1);
+        for (int i = 0; i < s.Data.Count; i++)
+        {
+            bool active = i == _hoveredIndex;
+            double x = ChartMath.MapX(i, 0, n, PlotLeft, PlotRight);
+            double y = Yx(s.Data[i]);
+            b.OpenElement(seq + i, "circle");
+            b.AddAttribute(1, "cx", F(x)); b.AddAttribute(2, "cy", F(y));
+            b.AddAttribute(3, "r", active ? "8" : "5");
+            b.AddAttribute(4, "fill", ChartMath.Transparent(color, active ? 1.0 : 0.75));
+            b.AddAttribute(5, "stroke", color);
+            b.AddAttribute(6, "stroke-width", active ? "2.5" : "1.5");
+            b.AddAttribute(7, "class", "bc-dot");
+            b.CloseElement();
+        }
+    }
+
+    // ── Bubble ────────────────────────────────────────────────────────────────
+    private void RenderBubble(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder b,
+        ChartSeries s, int si, string color, int seq)
+    {
+        int n = Math.Max(1, Data.Labels.Count - 1);
+        double[] sz  = s.BubbleSizes ?? s.Data.Select(_ => 10.0).ToArray();
+        double   mxSz = sz.Length > 0 ? sz.Max() : 1;
+        if (mxSz == 0) mxSz = 1;
+
+        for (int i = 0; i < s.Data.Count; i++)
+        {
+            bool   active = i == _hoveredIndex;
+            double x = ChartMath.MapX(i, 0, n, PlotLeft, PlotRight);
+            double y = Yx(s.Data[i]);
+            double r = (i < sz.Length ? 5 + sz[i] / mxSz * 25 : 8) + (active ? 4 : 0);
+
+            b.OpenElement(seq + i, "circle");
+            b.AddAttribute(1, "cx", F(x)); b.AddAttribute(2, "cy", F(y));
+            b.AddAttribute(3, "r", F(r));
+            b.AddAttribute(4, "fill", ChartMath.Transparent(color, active ? 0.85 : 0.55));
+            b.AddAttribute(5, "stroke", color);
+            b.AddAttribute(6, "stroke-width", active ? "2.5" : "1.5");
+            b.AddAttribute(7, "class", "bc-dot");
+            b.CloseElement();
+        }
+    }
+
+    // ── Pie / Donut ───────────────────────────────────────────────────────────
+    private RenderFragment RenderPieDonut() => __b =>
+    {
+        var series = Data.Series.FirstOrDefault();
+        if (series == null || series.Data.Count == 0) return;
+        double total  = series.Data.Sum();
+        if (total == 0) return;
+
+        double cx     = Data.Options.Width  / 2.0;
+        double cy     = Data.Options.Height / 2.0;
+        double r      = Math.Min(Data.Options.Width, Data.Options.Height) / 2.0 * 0.76;
+        double innerR = ChartType == Models.ChartType.Donut ? r * Data.Options.InnerRadiusPct / 100.0 : 0;
+
+        double angle = -90;
+        for (int i = 0; i < series.Data.Count; i++)
+        {
+            double v     = series.Data[i];
+            double sweep = v / total * 360;
+            string col   = ChartMath.GetColor(i);
+            string lbl   = i < Data.Labels.Count ? Data.Labels[i] : $"Slice {i+1}";
+            bool active  = i == _hoveredIndex;
+
+            // Explode hovered slice
+            double ecx = cx, ecy = cy;
+            if (active)
+            {
+                double midRad = (angle + sweep / 2 - 90) * Math.PI / 180;
+                ecx += Math.Cos(midRad) * 10;
+                ecy += Math.Sin(midRad) * 10;
+            }
+
+            string path = ChartMath.BuildSlicePath(ecx, ecy, r, angle, angle + sweep, innerR);
+
+            __b.OpenElement(i, "path");
+            __b.AddAttribute(1, "d", path);
+            __b.AddAttribute(2, "fill", active ? ChartMath.Lighten(col) : col);
+            __b.AddAttribute(3, "stroke", "var(--bc-bg,#fff)");
+            __b.AddAttribute(4, "stroke-width", active ? "3" : "2");
+            __b.AddAttribute(5, "class", "bc-slice");
+            __b.AddAttribute(6, "filter", active ? $"url(#shadow-{_id})" : null);
+            __b.CloseElement();
+
+            if (sweep > 20)
+            {
+                double midAngle = angle + sweep / 2;
+                double lr = innerR > 0 ? (innerR + r) / 2 : r * 0.65;
+                var (lx, ly) = ChartMath.PolarToXY(ecx, ecy, lr, midAngle);
+                __b.OpenElement(1000 + i, "text");
+                __b.AddAttribute(1, "x", F(lx)); __b.AddAttribute(2, "y", F(ly));
+                __b.AddAttribute(3, "text-anchor", "middle");
+                __b.AddAttribute(4, "dominant-baseline", "middle");
+                __b.AddAttribute(5, "class", "bc-pie-label");
+                __b.AddContent(6, $"{v / total:P0}");
+                __b.CloseElement();
+            }
+            angle += sweep;
+        }
+
+        // Donut centre — live label/value on hover
+        if (ChartType == Models.ChartType.Donut)
+        {
+            string centre    = _hoveredIndex >= 0 && _hoveredIndex < Data.Labels.Count
+                ? Data.Labels[_hoveredIndex] : "Total";
+            double centreVal = _hoveredIndex >= 0 && _hoveredIndex < series.Data.Count
+                ? series.Data[_hoveredIndex] : total;
+
+            __b.OpenElement(2000, "text");
+            __b.AddAttribute(1, "x", F(cx)); __b.AddAttribute(2, "y", F(cy - 10));
+            __b.AddAttribute(3, "text-anchor", "middle"); __b.AddAttribute(4, "dominant-baseline", "middle");
+            __b.AddAttribute(5, "class", "bc-donut-total-label");
+            __b.AddContent(6, centre);
+            __b.CloseElement();
+            __b.OpenElement(2001, "text");
+            __b.AddAttribute(1, "x", F(cx)); __b.AddAttribute(2, "y", F(cy + 14));
+            __b.AddAttribute(3, "text-anchor", "middle");
+            __b.AddAttribute(4, "class", "bc-donut-total");
+            __b.AddContent(5, FormatVal(centreVal));
+            __b.CloseElement();
+        }
+    };
+
+    // ── Radar ─────────────────────────────────────────────────────────────────
+    private RenderFragment RenderRadar() => __b =>
+    {
+        int n = Data.Labels.Count;
+        if (n < 3) return;
+
+        double cx = Data.Options.Width  / 2.0;
+        double cy = Data.Options.Height / 2.0;
+        double r  = Math.Min(Data.Options.Width, Data.Options.Height) / 2.0 * 0.68;
+
+        var all = Data.Series.SelectMany(s => s.Data).ToList();
+        var (mn, mxVal, _) = ChartMath.NiceScale(0, all.Any() ? all.Max() : 10);
+
+        // Rings + ring value labels
+        for (int ri = 1; ri <= 4; ri++)
+        {
+            double rr  = r * ri / 4.0;
+            var pts = Enumerable.Range(0, n).Select(i => ChartMath.PolarToXY(cx, cy, rr, 360.0 / n * i));
+            __b.OpenElement(ri, "polygon");
+            __b.AddAttribute(1, "points", string.Join(" ", pts.Select(p => $"{F(p.x)},{F(p.y)}")));
+            __b.AddAttribute(2, "class", "bc-radar-ring");
+            __b.CloseElement();
+
+            var (vlx, vly) = ChartMath.PolarToXY(cx, cy, rr, 0);
+            __b.OpenElement(ri + 50, "text");
+            __b.AddAttribute(1, "x", F(vlx + 4)); __b.AddAttribute(2, "y", F(vly));
+            __b.AddAttribute(3, "class", "bc-radar-val"); __b.AddAttribute(4, "dominant-baseline", "middle");
+            __b.AddContent(5, FormatVal(mn + (mxVal - mn) * ri / 4.0));
+            __b.CloseElement();
+        }
+
+        // Spokes + axis labels
+        for (int i = 0; i < n; i++)
+        {
+            double angle = 360.0 / n * i;
+            var (ex, ey) = ChartMath.PolarToXY(cx, cy, r, angle);
+            __b.OpenElement(100 + i, "line");
+            __b.AddAttribute(1, "x1", F(cx)); __b.AddAttribute(2, "y1", F(cy));
+            __b.AddAttribute(3, "x2", F(ex)); __b.AddAttribute(4, "y2", F(ey));
+            __b.AddAttribute(5, "class", "bc-radar-spoke");
+            __b.CloseElement();
+
+            bool activeAxis = i == _hoveredIndex;
+            var (lx, ly) = ChartMath.PolarToXY(cx, cy, r + 20, angle);
+            __b.OpenElement(200 + i, "text");
+            __b.AddAttribute(1, "x", F(lx)); __b.AddAttribute(2, "y", F(ly));
+            __b.AddAttribute(3, "text-anchor", "middle"); __b.AddAttribute(4, "dominant-baseline", "middle");
+            __b.AddAttribute(5, "class", activeAxis ? "bc-axis-label-active" : "bc-axis-label");
+            __b.AddContent(6, Data.Labels[i]);
+            __b.CloseElement();
+        }
+
+        // Series polygons + dots
+        for (int si = 0; si < Data.Series.Count; si++)
+        {
+            if (_hiddenSeries.Contains(si)) continue;
+            var s   = Data.Series[si];
+            string col = ChartMath.GetColor(si, s.Color);
+            bool active = si == _hoveredSeries || _hoveredSeries == -1;
+            var pts = ChartMath.RadarPoints(cx, cy, r, s.Data, mn, mxVal, n);
+
+            __b.OpenElement(300 + si, "polygon");
+            __b.AddAttribute(1, "points", string.Join(" ", pts.Select(p => $"{F(p.x)},{F(p.y)}")));
+            __b.AddAttribute(2, "fill", ChartMath.Transparent(col, active ? 0.28 : 0.08));
+            __b.AddAttribute(3, "stroke", col);
+            __b.AddAttribute(4, "stroke-width", active ? "2.5" : "1.5");
+            __b.AddAttribute(5, "opacity", active ? "1" : "0.35");
+            __b.CloseElement();
+
+            for (int i = 0; i < pts.Count; i++)
+            {
+                bool dotActive = si == _hoveredSeries && i == _hoveredIndex;
+                __b.OpenElement(400 + si * 50 + i, "circle");
+                __b.AddAttribute(1, "cx", F(pts[i].x)); __b.AddAttribute(2, "cy", F(pts[i].y));
+                __b.AddAttribute(3, "r", dotActive ? "7" : "4");
+                __b.AddAttribute(4, "fill", dotActive ? col : "var(--bc-bg,#fff)");
+                __b.AddAttribute(5, "stroke", col);
+                __b.AddAttribute(6, "stroke-width", "2");
+                __b.CloseElement();
+            }
+        }
+    };
+
+    // ── Legend (clickable toggle) ─────────────────────────────────────────────
+    private RenderFragment RenderLegend() => __b =>
+    {
+        bool isPolar = ChartType is Models.ChartType.Pie or Models.ChartType.Donut;
+        int count    = isPolar ? Data.Labels.Count : Data.Series.Count;
+
+        __b.OpenElement(0, "div"); __b.AddAttribute(1, "class", "bc-legend");
+
+        for (int i = 0; i < count; i++)
+        {
+            string lbl    = isPolar ? (i < Data.Labels.Count ? Data.Labels[i] : "") : Data.Series[i].Label;
+            string color  = ChartMath.GetColor(i, isPolar ? null : Data.Series[i].Color);
+            bool   hidden = !isPolar && _hiddenSeries.Contains(i);
+            int    idx    = i;
+
+            __b.OpenElement(2, "span");
+            __b.AddAttribute(3, "class", hidden ? "bc-legend-item bc-legend-item--hidden" : "bc-legend-item");
+            if (!isPolar)
+                __b.AddAttribute(4, "onclick", EventCallback.Factory.Create(this, () => ToggleSeries(idx)));
+
+            __b.OpenElement(5, "span");
+            __b.AddAttribute(6, "class", "bc-legend-swatch");
+            __b.AddAttribute(7, "style", $"background:{(hidden ? "#aaa" : color)}");
+            __b.CloseElement();
+            __b.AddContent(8, lbl);
+            __b.CloseElement();
+        }
+        __b.CloseElement();
+    };
+
+    // ── Tooltip content (RenderFragment to avoid Razor <text> restriction) ────
+    private RenderFragment TooltipContent(TooltipData tt, double tx, double ty, double tw) => __b =>
+    {
+        __b.OpenElement(0, "text");
+        __b.AddAttribute(1, "x", F(tx + 10)); __b.AddAttribute(2, "y", F(ty + 17));
+        __b.AddAttribute(3, "class", "bc-tt-header");
+        __b.AddContent(4, tt.Header);
+        __b.CloseElement();
+
+        for (int ri = 0; ri < tt.Rows.Count; ri++)
+        {
+            var row  = tt.Rows[ri];
+            double ry2 = ty + 33 + ri * 20;
+
+            __b.OpenElement(10 + ri * 3, "circle");
+            __b.AddAttribute(1, "cx", F(tx + 10)); __b.AddAttribute(2, "cy", F(ry2 - 5));
+            __b.AddAttribute(3, "r", "4"); __b.AddAttribute(4, "fill", row.Color);
+            __b.CloseElement();
+
+            __b.OpenElement(11 + ri * 3, "text");
+            __b.AddAttribute(1, "x", F(tx + 20)); __b.AddAttribute(2, "y", F(ry2));
+            __b.AddAttribute(3, "class", "bc-tt-label");
+            __b.AddContent(4, row.Label);
+            __b.CloseElement();
+
+            __b.OpenElement(12 + ri * 3, "text");
+            __b.AddAttribute(1, "x", F(tx + tw - 8)); __b.AddAttribute(2, "y", F(ry2));
+            __b.AddAttribute(3, "class", "bc-tt-value");
+            __b.AddContent(4, row.Value);
+            __b.CloseElement();
+        }
+    };
+
+    // ── Models ────────────────────────────────────────────────────────────────
+    private record TooltipData(string Header, List<TooltipRow> Rows, double X, double Y);
+    private record TooltipRow(string Label, string Value, string Color);
+
+    // ── Helpers ───────────────────────────────────────────────────────────────
+    private static string FormatVal(double v) =>
+        Math.Abs(v) >= 1_000_000 ? $"{v / 1_000_000:F1}M" :
+        Math.Abs(v) >= 1_000     ? $"{v / 1_000:F1}K" :
+        v == Math.Floor(v)       ? $"{v:F0}" : $"{v:F1}";
+
+    private static string TruncLabel(string s) => s.Length > 7 ? s[..7] + "…" : s;
+}

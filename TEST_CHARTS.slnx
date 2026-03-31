@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="BlazorCharts/BlazorCharts.csproj" />
+  <Project Path="TEST_CHARTS/TEST_CHARTS.csproj" />
+</Solution>

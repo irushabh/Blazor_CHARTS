@@ -1,0 +1,78 @@
+@page "/charts2"
+@using BlazorCharts.Components
+@using BlazorCharts.Models
+
+<link rel="stylesheet" href="_content/BlazorCharts/BlazorCharts.css" />
+
+<h2 style="font-family:system-ui;padding:24px 24px 8px">BlazorCharts — All Chart Types</h2>
+
+<div class="gallery">
+    <Chart Data="@LineData"        ChartType="ChartType.Line" />
+    <Chart Data="@BarData"         ChartType="ChartType.Bar" />
+    <Chart Data="@StackedBarData"  ChartType="ChartType.StackedBar" />
+    <Chart Data="@HBarData"        ChartType="ChartType.HorizontalBar" />
+    <Chart Data="@AreaData"        ChartType="ChartType.Area" />
+    <Chart Data="@StackedAreaData" ChartType="ChartType.StackedArea" />
+    <Chart Data="@PieData"         ChartType="ChartType.Pie" />
+    <Chart Data="@DonutData"       ChartType="ChartType.Donut" />
+    <Chart Data="@ScatterData"     ChartType="ChartType.Scatter" />
+    <Chart Data="@BubbleData"      ChartType="ChartType.Bubble" />
+    <Chart Data="@RadarData"       ChartType="ChartType.Radar" />
+    <Chart Data="@MixedData"       ChartType="ChartType.Mixed" />
+</div>
+
+<style>.gallery { display:flex; flex-wrap:wrap; gap:32px; padding:24px; }</style>
+
+@code {
+    static List<string> Months   => new(){"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"};
+    static List<string> Quarters => new(){"Q1","Q2","Q3","Q4"};
+
+    ChartData LineData => new() {
+        Labels=Months, Options=new(){Title="Monthly Revenue",Width=520,Height=320,YAxisLabel="$K",XAxisLabel="Month"},
+        Series=new(){ new(){Label="2024",Data=new(){32,45,28,60,55,72,68,80,74,90,85,98}}, new(){Label="2023",Data=new(){22,31,20,44,40,55,51,63,59,72,68,80}} }
+    };
+    ChartData BarData => new() {
+        Labels=Quarters, Options=new(){Title="Quarterly Sales",Width=420,Height=300,ShowDataLabels=true},
+        Series=new(){ new(){Label="Product A",Data=new(){120,145,160,180}}, new(){Label="Product B",Data=new(){90,110,125,140}} }
+    };
+    ChartData StackedBarData => new() {
+        Labels=Quarters, Options=new(){Title="Stacked Sales",Width=420,Height=300},
+        Series=new(){ new(){Label="Online",Data=new(){80,95,110,130}}, new(){Label="In-Store",Data=new(){60,70,75,85}}, new(){Label="Partner",Data=new(){30,40,45,55}} }
+    };
+    ChartData HBarData => new() {
+        Labels=new(){"Alpha","Beta","Gamma","Delta","Epsilon"}, Options=new(){Title="Team Performance",Width=440,Height=300},
+        Series=new(){ new(){Label="Score",Data=new(){88,74,95,62,81}} }
+    };
+    ChartData AreaData => new() {
+        Labels=Months, Options=new(){Title="Website Traffic",Width=520,Height=300,YAxisLabel="Visits"},
+        Series=new(){ new(){Label="Users",Data=new(){3400,4200,3800,5100,4700,6200,5900,7100,6800,8200,7900,9100}}, new(){Label="New Users",Data=new(){1200,1800,1500,2200,2000,2800,2600,3200,3000,3700,3500,4100}} }
+    };
+    ChartData StackedAreaData => new() {
+        Labels=Months, Options=new(){Title="Traffic Sources (Stacked)",Width=520,Height=300},
+        Series=new(){ new(){Label="Organic",Data=new(){1200,1400,1100,1600,1500,1900,1800,2100,2000,2400,2200,2600}}, new(){Label="Referral",Data=new(){800,900,750,1000,950,1150,1100,1300,1200,1400,1350,1550}}, new(){Label="Direct",Data=new(){600,700,650,750,700,800,780,900,880,1000,980,1100}} }
+    };
+    ChartData PieData => new() {
+        Labels=new(){"Chrome","Safari","Firefox","Edge","Other"}, Options=new(){Title="Browser Share",Width=360,Height=320},
+        Series=new(){ new(){Label="Share",Data=new(){65,19,4,4,8}} }
+    };
+    ChartData DonutData => new() {
+        Labels=new(){"Rent","Food","Transport","Entertainment","Savings"}, Options=new(){Title="Budget Breakdown",Width=360,Height=320,InnerRadiusPct=55},
+        Series=new(){ new(){Label="Amount",Data=new(){1200,400,200,150,500}} }
+    };
+    ChartData ScatterData => new() {
+        Labels=Enumerable.Range(1,10).Select(i=>i.ToString()).ToList(), Options=new(){Title="Scatter Plot",Width=420,Height=300},
+        Series=new(){ new(){Label="Group A",Data=new(){12,28,15,42,38,55,49,63,57,74}}, new(){Label="Group B",Data=new(){8,22,18,35,30,48,43,56,52,68}} }
+    };
+    ChartData BubbleData => new() {
+        Labels=Enumerable.Range(1,6).Select(i=>i.ToString()).ToList(), Options=new(){Title="Bubble Chart",Width=420,Height=300},
+        Series=new(){ new(){Label="Markets",Data=new(){30,55,40,80,60,90},BubbleSizes=new double[]{15,40,25,60,35,80}} }
+    };
+    ChartData RadarData => new() {
+        Labels=new(){"Speed","Power","Agility","Endurance","Accuracy","Defense"}, Options=new(){Title="Player Attributes",Width=380,Height=340},
+        Series=new(){ new(){Label="Player 1",Data=new(){85,70,90,60,75,65}}, new(){Label="Player 2",Data=new(){60,85,55,88,80,72}} }
+    };
+    ChartData MixedData => new() {
+        Labels=new(){"Jan","Feb","Mar","Apr","May","Jun"}, Options=new(){Title="Revenue vs Target (Mixed)",Width=520,Height=320},
+        Series=new(){ new(){Label="Revenue",Type=ChartType.Bar,Data=new(){42,55,38,65,60,78}}, new(){Label="Target",Type=ChartType.Line,Data=new(){50,50,50,60,60,70}}, new(){Label="Forecast",Type=ChartType.Line,Color="#f5a623",Data=new(){45,58,42,68,63,80}} }
+    };
+}
